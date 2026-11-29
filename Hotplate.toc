@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Hotplate
 ## Notes: Colors enemy nameplate health bars by who has aggro. Tank view when you tank, reversed when you don't.
-## Author: Nicolas
+## Author: Martinni
 ## Version: 2.0.0
 ## SavedVariables: HotplateDB
 
