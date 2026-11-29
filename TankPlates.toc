@@ -1,9 +1,0 @@
-## Interface: 16001
-## Title: TankPlates
-## Notes: Colors enemy nameplate health bars by who holds aggro: you, another tank, or someone else, and warns when you're about to lose threat.
-## Author: Nicolas
-## Version: 1.7.2
-## SavedVariables: TankPlatesDB
-
-TankPlates.lua
-Options.lua

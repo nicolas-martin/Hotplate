@@ -1,5 +1,5 @@
 --[[
-  TankPlates options panel: Esc > Options > AddOns > TankPlates, or /tplates
+  Hotplate options panel: Esc > Options > AddOns > Hotplate, or /hplate
   Kept compact on purpose: explanations live in hover tooltips.
 ]]
 
@@ -8,18 +8,15 @@ local ADDON_NAME, ns = ...
 -- One set of colors; when you're not tanking the meaning is reversed.
 local COLOR_ROWS = {
     { key = "mine",    label = "Safe",         tank = "You're holding it.",           dps = "A tank (or your pet) has it." },
-    { key = "caution", label = "Caution",      tank = "Someone is gaining on you.",   dps = "You're getting close to pulling it.",
-      slider = "caution" },
     { key = "losing",  label = "Warning",      tank = "You're about to lose it.",     dps = "You're about to pull it off the tank.",
       slider = "threshold" },
     { key = "coTank",  label = "Another tank", tank = "Another tank has it.",         dps = nil },
     { key = "other",   label = "Danger",       tank = "A non-tank has it.",           dps = "It's on you or another non-tank." },
 }
 
--- Threat % step limits. Caution always stays at least GAP below warning.
-local CAUTION_MIN, CAUTION_OFF = 30, 100
+-- Warning step limits (100 = the game's own warning only).
 local WARN_MIN, WARN_FLAG = 35, 100
-local STEP, GAP = 5, 5
+local STEP = 5
 
 local panel, category
 local refreshers = {}
@@ -213,13 +210,13 @@ end
 
 local function StatusDetail()
     if ns.pctSeenSecret and not ns.pctSeenReadable then
-        return "The game is hiding threat % here, so Caution can't show and Warning uses the game's own "
+        return "The game is hiding threat % here, so Warning uses the game's own "
             .. "\"about to lose aggro\" flag (about the same as 100%)."
     elseif ns.pctSeenSecret then
         return "Threat % is readable in some places but hidden in others (likely inside instances). "
-            .. "Where it's hidden, Caution can't show and Warning uses the game's own flag."
+            .. "Where it's hidden, Warning uses the game's own flag."
     elseif ns.pctSeenReadable then
-        return "Threat % is readable here, so both steps work."
+        return "Threat % is readable here, so your Warning % works."
     end
     return "Fight something with a group member nearby to find out whether the game lets addons read threat %."
 end
@@ -230,16 +227,16 @@ end
 function ns.BuildOptions()
     if panel then return end
     panel = CreateFrame("Frame")
-    panel.name = "TankPlates"
+    panel.name = "Hotplate"
     panel:Hide()
 
     local X = 16
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", X, -16)
-    title:SetText("TankPlates")
+    title:SetText("Hotplate")
 
-    local enable = Checkbox(panel, "Enable", "enabled", "Turn TankPlates on or off.")
+    local enable = Checkbox(panel, "Enable", "enabled", "Turn Hotplate on or off.")
     enable:SetPoint("TOPLEFT", X, -44)
     local pulse = Checkbox(panel, "Flash warnings", "pulse",
         "Bars in the Warning color pulse so they catch your eye.")
@@ -265,41 +262,15 @@ function ns.BuildOptions()
     stepHeader:SetPoint("TOPLEFT", X + 150, -86)
     stepHeader:SetText("Threat %")
 
-    local cautionSlider, warnSlider
     local db = function() return ns.db end
-
-    local function SetCaution(v)
-        db().caution = v
-        -- keep Warning above Caution (Off doesn't push anything)
-        if v < CAUTION_OFF and db().threshold < v + GAP then
-            db().threshold = math.min(WARN_FLAG, v + GAP)
-            warnSlider:Sync()
-        end
-        Changed()
-    end
     local function SetWarn(v)
         db().threshold = v
-        -- keep Caution below Warning
-        if db().caution < CAUTION_OFF and db().caution > v - GAP then
-            db().caution = math.max(CAUTION_MIN, v - GAP)
-            cautionSlider:Sync()
-        end
         Changed()
     end
 
     for i, row in ipairs(COLOR_ROWS) do
         local swatch = ColorRow(panel, X, -110 - (i - 1) * 30, row)
-        if row.slider == "caution" then
-            cautionSlider = RowSlider(panel, swatch, CAUTION_MIN, CAUTION_OFF,
-                function(v) return v >= CAUTION_OFF and "Disabled" or ("at " .. v .. "% threat") end,
-                function() return db().caution end, SetCaution,
-                "Caution step",
-                "|cffffd100Tanking:|r turns yellow when anyone in your group reaches this much of the threat "
-                    .. "needed to pull a mob off you.",
-                "|cffffd100Not tanking:|r turns yellow when you reach this much of the threat needed to pull it "
-                    .. "off the tank.",
-                "Always stays below Warning; moving it up pushes Warning up. Slide all the way right to disable it.")
-        elseif row.slider == "threshold" then
+        if row.slider == "threshold" then
             warnSlider = RowSlider(panel, swatch, WARN_MIN, WARN_FLAG,
                 function(v) return v >= WARN_FLAG and "Game warning only" or ("at " .. v .. "% threat") end,
                 function() return db().threshold end, SetWarn,
@@ -309,18 +280,18 @@ function ns.BuildOptions()
                 "|cffffd100Not tanking:|r turns orange when you reach this much of the threat needed to pull it "
                     .. "off the tank.",
                 "The game's own \"about to lose aggro\" warning always triggers it too. All the way right, only "
-                    .. "the game's warning is used. Moving it below Caution pushes Caution down.")
+                    .. "the game's warning is used.")
         end
     end
 
     -- Buttons
     local reset = Button(panel, "Reset to defaults", 140, function()
         for k, c in pairs(ns.DEFAULTS.colors) do ns.db.colors[k] = { c[1], c[2], c[3] } end
-        ns.db.caution, ns.db.threshold = ns.DEFAULTS.caution, ns.DEFAULTS.threshold
+        ns.db.threshold = ns.DEFAULTS.threshold
         RefreshAll()
         Changed()
-    end, "Reset to defaults", "Restore the default colors and threat % steps (Caution 70%, Warning 90%).")
-    reset:SetPoint("TOPLEFT", X, -268)
+    end, "Reset to defaults", "Restore the default colors and Warning % (90%).")
+    reset:SetPoint("TOPLEFT", X, -238)
     local preview = Button(panel, "Preview (10s)", 120, function()
         ns.StartTest(10)
         Changed()
@@ -329,7 +300,7 @@ function ns.BuildOptions()
 
     -- One-line status, details on hover
     local status = CreateFrame("Frame", nil, panel)
-    status:SetPoint("TOPLEFT", X, -302)
+    status:SetPoint("TOPLEFT", X, -272)
     status:SetSize(420, 16)
     status:EnableMouse(true)
     local statusText = status:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
@@ -348,7 +319,7 @@ function ns.BuildOptions()
     end)
 
     if Settings and Settings.RegisterCanvasLayoutCategory then
-        category = Settings.RegisterCanvasLayoutCategory(panel, "TankPlates")
+        category = Settings.RegisterCanvasLayoutCategory(panel, "Hotplate")
         Settings.RegisterAddOnCategory(category)
     elseif InterfaceOptions_AddCategory then
         InterfaceOptions_AddCategory(panel)
@@ -357,7 +328,7 @@ end
 
 function ns.OpenOptions()
     if InCombatLockdown() then
-        print("|cff33ff99TankPlates|r: options will be available after combat.")
+        print("|cff33ff99Hotplate|r: options will be available after combat.")
         return
     end
     if category and Settings and Settings.OpenToCategory then
