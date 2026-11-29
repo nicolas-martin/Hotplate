@@ -3,6 +3,7 @@
 
   Colors (defaults):
     GREEN        you hold aggro securely
+    YELLOW       you hold it, but someone is gaining on you (caution %)
     ORANGE+flash you are tanking it but someone is about to pull it (losing threat)
     DARK GREEN   another tank in your group is tanking it
     RED          it's on someone who is not a tank (healer, dps, pet...)
@@ -10,9 +11,10 @@
 
   When you're not tanking (dps/healer role or spec), the meaning flips:
     GREEN        a tank (or your pet) has it
+    YELLOW       you're getting close to pulling it (caution %)
     ORANGE+flash you're about to pull it off the tank
-    RED          it's attacking you
-    PURPLE       it's on another non-tank
+    RED          it's on you, or on another non-tank
+  (same colors as above, the meaning is just reversed)
 
   Why threat status and not "who is it targeting":
     Forever uses the Midnight addon rules. Inside instances, target/identity
@@ -39,40 +41,52 @@ local ADDON_NAME, ns = ...
 ----------------------------------------------------------------------------
 local DEFAULTS = {
     enabled   = true,
-    roleMode  = "auto", -- "auto" (follow your role/spec), "tank" or "dps" (any non-tank role)
     pulse     = true,   -- flash bars in a warning color
+    caution   = 70,     -- earlier, yellow step: same idea as threshold, at a lower % (100 = off)
     threshold = 90,     -- tank: warn when anyone reaches this % of pulling it off you
                         -- dps/healer: warn when YOU reach this % of pulling it off the tank
                         -- 100 = only the game's own flag
-    tanks     = {},    -- manually added tank names (lowercase keys)
+    -- One set of colors. When you're not tanking, the same colors are used
+    -- with the meaning reversed (see COLOR_OF below).
     colors = {
-        mine   = { 0.10, 0.85, 0.20 }, -- you, secure
-        losing = { 1.00, 0.55, 0.00 }, -- you, about to lose it
-        coTank = { 0.05, 0.55, 0.30 }, -- another tank
-        other  = { 0.90, 0.10, 0.10 }, -- non-tank
-
-        -- when you're NOT tanking (dps / healer): inverted meaning
-        dpsSafe     = { 0.10, 0.85, 0.20 }, -- a tank (or your pet) has it
-        dpsWarn     = { 1.00, 0.55, 0.00 }, -- you're about to pull it
-        dpsAttacked = { 0.90, 0.10, 0.10 }, -- it's attacking you
-        dpsLoose    = { 0.75, 0.25, 0.85 }, -- it's on another non-tank
+        mine    = { 0.10, 0.85, 0.20 }, -- safe:    you hold it      | not tanking: a tank has it
+        caution = { 1.00, 0.85, 0.10 }, -- caution: someone gaining  | not tanking: you're getting close
+        losing  = { 1.00, 0.55, 0.00 }, -- warning: about to lose it | not tanking: about to pull it
+        coTank  = { 0.05, 0.55, 0.30 }, -- another tank has it (tank view only)
+        other   = { 0.90, 0.10, 0.10 }, -- danger:  a non-tank has it | not tanking: it's on you / a non-tank
     },
 }
 
 local STATE_LABEL = {
     mine   = "You (secure)",
+    caution = "You (someone is gaining)",
     losing = "You (losing threat)",
     coTank = "Another tank",
     other  = "Not a tank",
-    dpsSafe     = "A tank has it",
-    dpsWarn     = "You're about to pull it",
-    dpsAttacked = "It's attacking you",
-    dpsLoose    = "On another non-tank",
+}
+
+-- Not-tanking states reuse the tank colors, reversed in meaning.
+local COLOR_OF = {
+    dpsSafe     = "mine",
+    dpsCaution  = "caution",
+    dpsWarn     = "losing",
+    dpsAttacked = "other",
+    dpsLoose    = "other",
 }
 
 local WARNING_STATE = { losing = true, dpsWarn = true }
 
 local db
+
+-- Keep the yellow step below the orange one (caution 100 = off, warning 100 = game flag only).
+local function NormalizeSteps(changed)
+    local c = math.max(30, math.min(100, db.caution or 70))
+    local w = math.max(35, math.min(100, db.threshold or 90))
+    if c < 100 and c > w - 5 then
+        if changed == "caution" then w = math.min(100, c + 5) else c = math.max(30, w - 5) end
+    end
+    db.caution, db.threshold = c, w
+end
 
 local function CopyDefaults(src, dst)
     for k, v in pairs(src) do
@@ -129,8 +143,6 @@ end
 local function IsUnitTank(unit)
     if Safe(UnitGroupRolesAssigned, unit) == "TANK" then return true end
     if GetPartyAssignment and Safe(GetPartyAssignment, "MAINTANK", unit) then return true end
-    local name = Safe(UnitName, unit)
-    if type(name) == "string" and db.tanks[name:lower()] then return true end
     return false
 end
 
@@ -186,24 +198,40 @@ local function ScaledPct(unit, mob)
 end
 
 -- You're holding it securely: is anyone in the group close enough to pull it?
-local function SomeoneClose(mob)
-    local limit = db.threshold
-    if not limit or limit >= 100 then return false end
+-- Which threat-% step a number falls in: "warn", "caution" or nil.
+local function PctLevel(pct)
+    if not pct then return nil end
+    local warn, caution = db.threshold or 100, db.caution or 100
+    if warn < 100 and pct >= warn then return "warn" end
+    if caution < 100 and caution < warn and pct >= caution then return "caution" end
+    return nil
+end
+
+local function PctEnabled()
+    return (db.threshold or 100) < 100 or (db.caution or 100) < 100
+end
+
+-- Highest readable threat % anyone else in the group has on this mob.
+local function HighestGroupPct(mob)
+    if not PctEnabled() then return nil end
+    local best
     for i = 1, #groupUnits do
         local unit = groupUnits[i]
         if UnitExists(unit) then
             local pct = ScaledPct(unit, mob)
-            if pct and pct >= limit then return true end
+            if pct and (not best or pct > best) then best = pct end
         end
     end
-    return false
+    return best
 end
 
 local function GetTankState(mob)
     local mine = Threat("player", mob)
     if mine == 2 then return "losing" end -- the game's own "about to lose it" flag
     if mine == 3 then
-        if SomeoneClose(mob) then return "losing" end
+        local level = PctLevel(HighestGroupPct(mob))
+        if level == "warn" then return "losing" end
+        if level == "caution" then return "caution" end
         return "mine"
     end
 
@@ -234,18 +262,18 @@ local function GetDpsState(mob)
         if s and s >= 2 then held = true; break end
     end
 
-    local function aboutToPull()
-        if mine == 1 then return true end -- game's own flag: you out-threat whoever has it
-        local limit = db.threshold
-        if mine ~= nil and limit and limit < 100 then
-            local pct = ScaledPct("player", mob)
-            if pct and pct >= limit then return true end
-        end
-        return false
+    -- "warn", "caution" or nil for how close you are to pulling it
+    local function closeness()
+        if mine == 1 then return "warn" end -- game's own flag: you out-threat whoever has it
+        if mine == nil or not PctEnabled() then return nil end
+        return PctLevel(ScaledPct("player", mob))
     end
 
     if held then
-        return aboutToPull() and "dpsWarn" or "dpsSafe"
+        local level = closeness()
+        if level == "warn" then return "dpsWarn" end
+        if level == "caution" then return "dpsCaution" end
+        return "dpsSafe"
     end
 
     -- Fighting your group, but not on you or a tank.
@@ -257,14 +285,11 @@ local function GetDpsState(mob)
         end
     end
     if not inFight then return nil end
-    return aboutToPull() and "dpsWarn" or "dpsLoose"
+    return closeness() == "warn" and "dpsWarn" or "dpsLoose"
 end
 
--- Which set of colors applies right now.
+-- Colors always follow your role: tank view in a tank role/spec, reversed otherwise.
 local function UsingTankColors()
-    local mode = db.roleMode
-    if mode == "tank" then return true end
-    if mode == "dps" then return false end
     return playerIsTank
 end
 ns.UsingTankColors = function() return db and UsingTankColors() end
@@ -284,8 +309,8 @@ end
 local plates      = {} -- nameplate frame -> record (frames are pooled and reused)
 local activeUnits = {} -- "nameplateN" -> record
 local testUntil   = 0
-local TEST_TANK = { "mine", "losing", "coTank", "other" }
-local TEST_DPS  = { "dpsSafe", "dpsWarn", "dpsAttacked", "dpsLoose" }
+local TEST_TANK = { "mine", "caution", "losing", "coTank", "other" }
+local TEST_DPS  = { "dpsSafe", "dpsCaution", "dpsWarn", "dpsAttacked" }
 local pulseFrame  = CreateFrame("Frame")
 local pulsing     = 0
 
@@ -304,7 +329,7 @@ local function Apply(rec, r, g, b, a)
 end
 
 local function ApplyState(rec, brightness)
-    local c = db.colors[rec.state]
+    local c = db.colors[COLOR_OF[rec.state] or rec.state]
     local k = brightness or 1
     Apply(rec, c[1] * k, c[2] * k, c[3] * k)
 end
@@ -419,8 +444,17 @@ function handlers.ADDON_LOADED(name)
     TankPlatesDB = TankPlatesDB or {}
     CopyDefaults(DEFAULTS, TankPlatesDB)
     db = TankPlatesDB
-    if db.forceTank then db.roleMode = "tank" end -- settings from 1.0/1.1
-    db.forceTank, db.tankOnly = nil, nil
+    db.forceTank, db.tankOnly, db.tanks, db.roleMode = nil, nil, nil, nil -- old settings
+    -- 1.7.2: one-time reset of the threat % steps (an earlier panel let the
+    -- mouse wheel push them to the max by accident)
+    if (db.settingsVersion or 0) < 2 then
+        db.caution, db.threshold = DEFAULTS.caution, DEFAULTS.threshold
+        db.settingsVersion = 2
+    end
+    NormalizeSteps()
+    for _, k in ipairs({ "dpsSafe", "dpsCaution", "dpsWarn", "dpsAttacked", "dpsLoose" }) do
+        db.colors[k] = nil -- separate non-tank colors from 1.2-1.4
+    end
     ns.db = db
     ns.DEFAULTS = DEFAULTS
     RebuildRoster()
@@ -501,13 +535,11 @@ local function PrintHelp()
     Print("commands (/tankplates or /tplates):")
     print("  (no command) - open the options panel")
     print("  on | off - enable or disable")
-    print("  mode <auto|tank|dps> - which colors to use; auto follows your role (now " .. db.roleMode .. ")")
     print("  pulse - flash bars you're losing threat on (" .. OnOff(db.pulse) .. ")")
-    print("  threshold <50-100> - threat % that triggers the orange warning (now " .. db.threshold .. "%)")
-    print("  addtank <name> | removetank <name> - mark a player as a tank manually")
+    print("  caution <30-100> - threat % for the yellow step (now " .. db.caution .. "%, 100 = off)")
+    print("  threshold <35-100> - threat % that triggers the orange warning (now " .. db.threshold .. "%)")
     print("  status - show detected tanks and colors")
-    print("  color <name> <r> <g> <b> - set a color (0-1). Tank: mine, losing, cotank, other")
-    print("      Not tanking: safe, warn, attacked, loose")
+    print("  color <mine|caution|losing|cotank|other> <r> <g> <b> - set a color (0-1)")
     print("  test - preview all four colors on visible plates for 10s")
     print("  reset - restore default settings")
 end
@@ -515,25 +547,20 @@ end
 local function PrintStatus()
     RebuildRoster()
     Print("enabled " .. OnOff(db.enabled) .. ", you are " .. (playerIsTank and "a tank" or "not detected as a tank")
-        .. ", using " .. (UsingTankColors() and "tank" or "non-tank") .. " colors (mode: " .. db.roleMode .. ")")
+        .. ", using " .. (UsingTankColors() and "tank" or "non-tank (reversed)") .. " colors")
     local names = {}
     for i = 1, #tankUnits do
         local n = Safe(UnitName, tankUnits[i])
         names[#names + 1] = type(n) == "string" and n or tankUnits[i]
     end
     print("  other tanks in group: " .. (#names > 0 and table.concat(names, ", ") or "none"))
-    local manual = {}
-    for n in pairs(db.tanks) do manual[#manual + 1] = n end
-    if #manual > 0 then print("  manual tank list: " .. table.concat(manual, ", ")) end
-    print("  tanking: " .. ColorSwatch("mine") .. ", " .. ColorSwatch("losing") .. ", "
-        .. ColorSwatch("coTank") .. ", " .. ColorSwatch("other"))
-    print("  not tanking: " .. ColorSwatch("dpsSafe") .. ", " .. ColorSwatch("dpsWarn") .. ", "
-        .. ColorSwatch("dpsAttacked") .. ", " .. ColorSwatch("dpsLoose"))
+    print("  colors: " .. ColorSwatch("mine") .. ", " .. ColorSwatch("caution") .. ", " .. ColorSwatch("losing") .. ", "
+        .. ColorSwatch("coTank") .. ", " .. ColorSwatch("other") .. " (reversed when not tanking)")
 end
 
 local COLOR_KEYS = {
-    mine = "mine", losing = "losing", cotank = "coTank", other = "other",
-    safe = "dpsSafe", warn = "dpsWarn", attacked = "dpsAttacked", loose = "dpsLoose",
+    mine = "mine", caution = "caution", losing = "losing", cotank = "coTank", other = "other",
+    safe = "mine", warn = "losing", danger = "other",
 }
 
 local function Slash(msg)
@@ -543,24 +570,9 @@ local function Slash(msg)
     if cmd == "on" or cmd == "off" then
         db.enabled = (cmd == "on")
         Print("enabled " .. OnOff(db.enabled))
-    elseif cmd == "mode" or cmd == "forcetank" then
-        local m = cmd == "forcetank" and "tank" or rest:lower()
-        if m == "healer" or m == "heal" then m = "dps" end
-        if m == "auto" or m == "tank" or m == "dps" then
-            db.roleMode = m
-            Print("color mode: " .. m .. (m == "auto" and " (follows your role)" or ""))
-        else
-            Print("usage: /tankplates mode <auto|tank|dps>")
-        end
     elseif cmd == "pulse" then
         db.pulse = not db.pulse
         Print("losing-threat flash " .. OnOff(db.pulse))
-    elseif cmd == "addtank" and rest ~= "" then
-        db.tanks[rest:lower()] = true
-        Print("added " .. rest .. " as a tank")
-    elseif cmd == "removetank" and rest ~= "" then
-        db.tanks[rest:lower()] = nil
-        Print("removed " .. rest)
     elseif cmd == "status" then
         PrintStatus()
     elseif cmd == "color" then
@@ -570,15 +582,27 @@ local function Slash(msg)
             db.colors[key] = { tonumber(r), tonumber(g), tonumber(b) }
             Print("set " .. ColorSwatch(key))
         else
-            Print("usage: /tankplates color <mine|losing|cotank|other|safe|warn|attacked|loose> <r> <g> <b>   e.g. color other 1 0 0")
+            Print("usage: /tankplates color <mine|caution|losing|cotank|other> <r> <g> <b>   e.g. color other 1 0 0")
+        end
+    elseif cmd == "caution" then
+        local n = tonumber(rest)
+        if n then
+            db.caution = math.floor(n / 5 + 0.5) * 5
+            NormalizeSteps("caution")
+            Print("caution step at " .. (db.caution >= 100 and "off" or (db.caution .. "%"))
+                .. ", warning at " .. db.threshold .. "%")
+        else
+            Print("usage: /tankplates caution <30-100>")
         end
     elseif cmd == "threshold" then
         local n = tonumber(rest)
         if n then
-            db.threshold = math.max(50, math.min(100, math.floor(n + 0.5)))
-            Print("losing-threat warning at " .. db.threshold .. "%" .. (db.threshold >= 100 and " (game's own flag only)" or ""))
+            db.threshold = math.floor(n / 5 + 0.5) * 5
+            NormalizeSteps("threshold")
+            Print("warning step at " .. (db.threshold >= 100 and "game's flag only" or (db.threshold .. "%"))
+                .. ", caution at " .. (db.caution >= 100 and "off" or (db.caution .. "%")))
         else
-            Print("usage: /tankplates threshold <50-100>")
+            Print("usage: /tankplates threshold <35-100>")
         end
     elseif cmd == "" then
         if ns.OpenOptions then ns.OpenOptions() else PrintHelp() end
